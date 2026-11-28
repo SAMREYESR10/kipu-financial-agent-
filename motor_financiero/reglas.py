@@ -123,9 +123,10 @@ def validar_operacion(
         "El saldo disponible",
     )
 
-    saldo_proyectado = saldo
-
-    if tipo == "egreso":
+    # CORRECCIÓN: actualizar el saldo según el tipo de operación.
+    if tipo == "ingreso":
+        saldo_proyectado = saldo + monto
+    else:
         saldo_proyectado = saldo - monto
 
     # Límite máximo por operación.
