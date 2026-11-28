@@ -1,8 +1,8 @@
 
 """Proyección determinista de flujos de caja por moneda.
 
-Este módulo proyecta ingresos y egresos, identifica déficits de liquidez
-y mantiene separados los saldos de cada moneda.
+Proyecta ingresos y egresos, identifica déficits de liquidez,
+controla reservas mínimas y mantiene separadas las monedas.
 
 No ejecuta operaciones ni convierte divisas.
 """
@@ -12,15 +12,19 @@ from decimal import Decimal, InvalidOperation
 import re
 
 
-def validar_monto(monto):
+def validar_monto(monto, campo="El monto"):
     """Convierte un importe a Decimal y valida que sea finito y no negativo."""
     try:
         valor = Decimal(str(monto))
     except (InvalidOperation, ValueError, TypeError):
-        raise ValueError("El monto debe ser un número válido.") from None
+        raise ValueError(
+            f"{campo} debe ser un número válido."
+        ) from None
 
     if not valor.is_finite() or valor < 0:
-        raise ValueError("El monto debe ser finito y no negativo.")
+        raise ValueError(
+            f"{campo} debe ser finito y no negativo."
+        )
 
     return valor
 
@@ -33,11 +37,13 @@ def _validar_fecha(valor, campo="fecha"):
     try:
         return date.fromisoformat(str(valor))
     except (TypeError, ValueError):
-        raise ValueError(f"{campo} debe tener formato YYYY-MM-DD.") from None
+        raise ValueError(
+            f"{campo} debe tener formato YYYY-MM-DD."
+        ) from None
 
 
 def _validar_moneda(moneda):
-    """Valida códigos de moneda de tres letras."""
+    """Normaliza códigos de moneda de tres letras."""
     codigo = str(moneda).strip().upper()
 
     if not re.fullmatch(r"[A-Z]{3}", codigo):
@@ -48,78 +54,136 @@ def _validar_moneda(moneda):
     return codigo
 
 
-def proyectar_flujos(saldos_iniciales, movimientos, fecha_inicio, dias=30):
-    """Proyecta saldos diarios y detecta déficits sin mezclar monedas.
+def proyectar_flujos(
+    saldos_iniciales,
+    movimientos,
+    fecha_inicio,
+    dias=30,
+    reservas_minimas=None,
+):
+    """Proyecta saldos diarios y detecta déficits de liquidez.
 
     Args:
         saldos_iniciales: Diccionario con saldos por moneda.
-        movimientos: Lista de diccionarios con fecha, tipo, moneda,
+        movimientos: Lista de movimientos con fecha, tipo, moneda,
             monto y concepto opcional.
         fecha_inicio: Fecha inicial YYYY-MM-DD.
-        dias: Cantidad de días a proyectar, incluyendo la fecha inicial.
+        dias: Cantidad de días a proyectar, incluyendo fecha inicial.
+        reservas_minimas: Reserva mínima por moneda. Opcional.
 
     Returns:
         Diccionario con saldos iniciales, saldos proyectados,
-        evolución diaria, déficits y movimientos aplicados.
+        evolución diaria, déficits, resumen por moneda y movimientos.
 
-    Nota:
-        Los ingresos esperados se registran en su moneda original.
-        No se consideran disponibles en otra moneda hasta que exista
-        una conversión explícita y autorizada.
+    Notes:
+        - Los cálculos utilizan Decimal.
+        - Las monedas nunca se suman entre sí.
+        - Los ingresos se aplican antes que los egresos del mismo día.
+        - Los déficits consideran tanto saldos negativos como reservas mínimas.
+        - No se ejecutan operaciones ni conversiones.
     """
 
+    # 1. Validaciones generales.
     if not isinstance(saldos_iniciales, dict) or not saldos_iniciales:
-        raise ValueError("Debes proporcionar al menos un saldo inicial.")
+        raise ValueError(
+            "Debes proporcionar al menos un saldo inicial."
+        )
 
     if not isinstance(movimientos, list):
-        raise ValueError("Los movimientos deben enviarse en una lista.")
+        raise ValueError(
+            "Los movimientos deben enviarse en una lista."
+        )
 
     if isinstance(dias, bool) or not isinstance(dias, int) or dias < 1:
         raise ValueError(
             "Los días de proyección deben ser un entero mayor que cero."
         )
 
+    if reservas_minimas is None:
+        reservas_minimas = {}
+
+    if not isinstance(reservas_minimas, dict):
+        raise ValueError(
+            "Las reservas mínimas deben ser un diccionario."
+        )
+
     inicio = _validar_fecha(fecha_inicio, "fecha_inicio")
     fin = inicio + timedelta(days=dias - 1)
 
-    # Validación de saldos iniciales.
+    # 2. Normalización de saldos iniciales.
     saldos = {}
+    saldos_iniciales_normalizados = {}
 
     for moneda, monto in saldos_iniciales.items():
         codigo = _validar_moneda(moneda)
 
         if codigo in saldos:
-            raise ValueError(f"Moneda duplicada: {codigo}.")
+            raise ValueError(
+                f"Moneda duplicada: {codigo}."
+            )
 
-        saldos[codigo] = validar_monto(monto)
+        saldo = validar_monto(
+            monto,
+            f"Saldo inicial {codigo}"
+        )
 
-    # Validación de movimientos.
+        saldos[codigo] = saldo
+        saldos_iniciales_normalizados[codigo] = saldo
+
+    # 3. Validación de reservas mínimas.
+    reservas = {}
+
+    for moneda, monto in reservas_minimas.items():
+        codigo = _validar_moneda(moneda)
+
+        if codigo in reservas:
+            raise ValueError(
+                f"Moneda duplicada en reservas mínimas: {codigo}."
+            )
+
+        reservas[codigo] = validar_monto(
+            monto,
+            f"Reserva mínima {codigo}"
+        )
+
+        saldos.setdefault(codigo, Decimal("0"))
+
+    # 4. Validación de movimientos.
     movimientos_validos = []
 
-    for indice, movimiento in enumerate(movimientos):
+    for indice, movimiento in enumerate(movimientos, start=1):
+
         if not isinstance(movimiento, dict):
             raise ValueError(
-                f"El movimiento {indice + 1} debe ser un diccionario."
+                f"El movimiento {indice} debe ser un diccionario."
             )
 
         fecha_movimiento = _validar_fecha(
             movimiento.get("fecha"),
-            f"fecha del movimiento {indice + 1}"
+            f"Fecha del movimiento {indice}"
         )
 
-        tipo = str(movimiento.get("tipo", "")).strip().lower()
+        tipo = str(
+            movimiento.get("tipo", "")
+        ).strip().lower()
 
         if tipo not in {"ingreso", "egreso"}:
             raise ValueError(
-                "El tipo de movimiento debe ser 'ingreso' o 'egreso'."
+                "El tipo debe ser 'ingreso' o 'egreso'."
             )
 
-        moneda = _validar_moneda(movimiento.get("moneda", ""))
-        monto = validar_monto(movimiento.get("monto"))
+        moneda = _validar_moneda(
+            movimiento.get("moneda", "")
+        )
 
-        if monto == 0:
+        monto = validar_monto(
+            movimiento.get("monto"),
+            f"Monto del movimiento {indice}"
+        )
+
+        if monto <= 0:
             raise ValueError(
-                "El monto de cada movimiento debe ser mayor que cero."
+                f"El monto del movimiento {indice} debe ser mayor que cero."
             )
 
         movimientos_validos.append({
@@ -128,28 +192,34 @@ def proyectar_flujos(saldos_iniciales, movimientos, fecha_inicio, dias=30):
             "moneda": moneda,
             "monto": monto,
             "concepto": str(
-                movimiento.get("concepto", "Sin concepto")
+                movimiento.get("concepto") or "Sin concepto"
             ),
         })
 
         saldos.setdefault(moneda, Decimal("0"))
 
-    # Orden cronológico. Los ingresos se aplican antes que los egresos
-    # cuando ambos ocurren el mismo día.
-    movimientos_validos.sort(
-        key=lambda item: (
-            item["fecha"],
-            0 if item["tipo"] == "ingreso" else 1
+    # 5. Filtrar movimientos dentro del horizonte.
+    movimientos_periodo = [
+        movimiento
+        for movimiento in movimientos_validos
+        if inicio <= movimiento["fecha"] <= fin
+    ]
+
+    movimientos_fuera_periodo = (
+        len(movimientos_validos) - len(movimientos_periodo)
+    )
+
+    # Orden cronológico. Los ingresos se aplican antes
+    # que los egresos cuando ocurren el mismo día.
+    movimientos_periodo.sort(
+        key=lambda movimiento: (
+            movimiento["fecha"],
+            0 if movimiento["tipo"] == "ingreso" else 1,
         )
     )
 
-    # Agrupar movimientos por fecha.
+    # 6. Agrupar movimientos por fecha.
     movimientos_por_fecha = {}
-
-    movimientos_periodo = [
-        item for item in movimientos_validos
-        if inicio <= item["fecha"] <= fin
-    ]
 
     for movimiento in movimientos_periodo:
         fecha_movimiento = movimiento["fecha"]
@@ -158,11 +228,21 @@ def proyectar_flujos(saldos_iniciales, movimientos, fecha_inicio, dias=30):
             fecha_movimiento, []
         ).append(movimiento)
 
-    # Proyección diaria.
+    # 7. Inicializar indicadores por moneda.
+    totales = {
+        moneda: {
+            "ingresos": Decimal("0"),
+            "egresos": Decimal("0"),
+        }
+        for moneda in saldos
+    }
+
     evolucion = []
     deficits = []
 
+    # 8. Proyección diaria.
     for numero_dia in range(dias):
+
         fecha_actual = inicio + timedelta(days=numero_dia)
 
         movimientos_dia = movimientos_por_fecha.get(
@@ -170,51 +250,107 @@ def proyectar_flujos(saldos_iniciales, movimientos, fecha_inicio, dias=30):
         )
 
         for movimiento in movimientos_dia:
+
             moneda = movimiento["moneda"]
             monto = movimiento["monto"]
-
             saldo_anterior = saldos[moneda]
 
             if movimiento["tipo"] == "ingreso":
+
                 saldos[moneda] += monto
+                totales[moneda]["ingresos"] += monto
 
-            else:
-                saldo_posterior = saldo_anterior - monto
+                continue
 
-                # Registrar déficit de cobertura.
-                if saldo_posterior < 0:
-                    deficits.append({
-                        "fecha": fecha_actual.isoformat(),
-                        "moneda": moneda,
-                        "concepto": movimiento["concepto"],
-                        "saldo_disponible": saldo_anterior,
-                        "monto_requerido": monto,
-                        "faltante": abs(saldo_posterior),
-                    })
+            # Procesamiento de egresos.
+            saldo_posterior = saldo_anterior - monto
 
-                saldos[moneda] = saldo_posterior
+            totales[moneda]["egresos"] += monto
 
+            reserva = reservas.get(
+                moneda,
+                Decimal("0")
+            )
+
+            faltante = max(
+                Decimal("0"),
+                reserva - saldo_posterior
+            )
+
+            # Registrar déficit o incumplimiento de reserva.
+            if faltante > 0:
+
+                deficits.append({
+                    "fecha": fecha_actual.isoformat(),
+                    "moneda": moneda,
+                    "concepto": movimiento["concepto"],
+                    "saldo_disponible": saldo_anterior,
+                    "monto_requerido": monto,
+                    "saldo_proyectado_despues": saldo_posterior,
+                    "reserva_minima": reserva,
+                    "faltante": faltante,
+                    "nivel": (
+                        "critico"
+                        if saldo_posterior < 0
+                        else "advertencia"
+                    ),
+                })
+
+            saldos[moneda] = saldo_posterior
+
+        # Registrar situación al cierre del día.
         evolucion.append({
             "fecha": fecha_actual.isoformat(),
             "saldos_proyectados": dict(saldos),
         })
 
+    # 9. Construir resumen por moneda.
+    resumen = {}
+
+    for moneda, saldo_final in saldos.items():
+
+        deficits_moneda = [
+            evento["faltante"]
+            for evento in deficits
+            if evento["moneda"] == moneda
+        ]
+
+        resumen[moneda] = {
+            "saldo_inicial": saldos_iniciales_normalizados.get(
+                moneda,
+                Decimal("0")
+            ),
+            "ingresos_periodo": totales[moneda]["ingresos"],
+            "egresos_periodo": totales[moneda]["egresos"],
+            "saldo_final_proyectado": saldo_final,
+            "reserva_minima": reservas.get(
+                moneda,
+                Decimal("0")
+            ),
+            "faltante_maximo": max(
+                deficits_moneda,
+                default=Decimal("0")
+            ),
+            "requiere_atencion": bool(deficits_moneda),
+        }
+
+    # 10. Resultado.
     return {
         "fecha_inicio": inicio.isoformat(),
         "fecha_fin": fin.isoformat(),
-        "saldos_iniciales": {
-            moneda: validar_monto(monto)
-            for moneda, monto in saldos_iniciales.items()
-        },
+        "saldos_iniciales": saldos_iniciales_normalizados,
         "saldos_proyectados_finales": dict(saldos),
         "evolucion": evolucion,
         "deficits": deficits,
+        "resumen_por_moneda": resumen,
         "cantidad_movimientos": len(movimientos_periodo),
+        "cantidad_movimientos_fuera_periodo": movimientos_fuera_periodo,
+        "monedas_mantenidas_separadas": True,
     }
 
 
 def proyectar_escenario_demo(retraso_dias=0):
-    """Ejecuta el escenario de demostración de Kipu."""
+    """Ejecuta el escenario demostrativo de tesorería de Kipu."""
 
     if (
         isinstance(retraso_dias, bool)
@@ -255,3 +391,9 @@ def proyectar_escenario_demo(retraso_dias=0):
         fecha_inicio="2026-11-28",
         dias=30,
     )
+
+
+if __name__ == "__main__":
+    from pprint import pprint
+
+    pprint(proyectar_escenario_demo())
