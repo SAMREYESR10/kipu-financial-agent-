@@ -57,7 +57,9 @@ def detectar_desbalances(
     if not isinstance(reservas_minimas, dict):
         raise ValueError("Las reservas mínimas deben ser un diccionario.")
 
+  
     saldos = {}
+    saldos_iniciales_normalizados = {}
 
     for moneda, monto in saldos_iniciales.items():
         codigo = validar_moneda(moneda)
@@ -65,12 +67,26 @@ def detectar_desbalances(
         if codigo in saldos:
             raise ValueError(f"Moneda duplicada: {codigo}.")
 
-        saldos[codigo] = validar_decimal(monto, f"Saldo inicial {codigo}")
+        saldo_validado = validar_decimal(
+            monto, f"Saldo inicial {codigo}"
+        )
 
-    reservas = {
-        validar_moneda(moneda): validar_decimal(monto, "Reserva mínima")
-        for moneda, monto in reservas_minimas.items()
-    }
+        saldos[codigo] = saldo_validado
+        saldos_iniciales_normalizados[codigo] = saldo_validado
+
+    reservas = {}
+
+    for moneda, monto in reservas_minimas.items():
+        codigo = validar_moneda(moneda)
+
+        if codigo in reservas:
+            raise ValueError(
+                f"Moneda duplicada en reservas mínimas: {codigo}."
+            )
+
+        reservas[codigo] = validar_decimal(
+            monto, "Reserva mínima"
+        )
 
     for moneda in reservas:
         saldos.setdefault(moneda, Decimal("0"))
