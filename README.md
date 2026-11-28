@@ -1,6 +1,3 @@
-D# kipu-financial-agent
-AI-powered personal multi-currency treasury agent that anticipates liquidity gaps, proposes currency conversions and executes approved financial operations. 
-
 Kipu es un agente inteligente de tesorería personal multidivisa que complementa el ecosistema financiero de Belo.
 
 A través de las herramientas y servicios financieros que Belo pone a disposición mediante su MCP y API, Kipu incorpora una capa de inteligencia que permite anticipar necesidades de liquidez, identificar descalces entre monedas y fechas de pago, y proponer operaciones financieras de acuerdo con las reglas definidas por cada usuario.
