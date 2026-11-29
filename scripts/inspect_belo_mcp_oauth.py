@@ -17,7 +17,12 @@ import httpx2
 from mcp import ClientSession
 from mcp.client.auth import OAuthClientProvider, TokenStorage
 from mcp.client.streamable_http import streamable_http_client
-from mcp.shared.auth import (\n    AuthorizationCodeResult,\n    OAuthClientInformationFull,\n    OAuthClientMetadata,\n    OAuthToken,\n)
+from mcp.shared.auth import (
+    AuthorizationCodeResult,
+    OAuthClientInformationFull,
+    OAuthClientMetadata,
+    OAuthToken,
+)
 
 BELO_MCP_URL = os.getenv("BELO_MCP_URL", "https://b2b.belo.app/mcp")
 PORT = int(os.getenv("BELO_OAUTH_CALLBACK_PORT", "3030"))
