@@ -1,8 +1,7 @@
-"""Interactive OAuth diagnostic for the official Belo hackathon MCP.
+"""OAuth diagnostic for Belo MCP using Belo's manual Bifrost client registration.
 
-Run from Codespaces. It performs OAuth authorization-code + PKCE, persists
-client registration/tokens locally, and lists the tools granted to this user.
-It does not execute any financial tool.
+This script only registers the OAuth client, authenticates, and lists MCP tools.
+It never invokes financial operations.
 """
 from __future__ import annotations
 
@@ -11,7 +10,6 @@ import json
 import os
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-import webbrowser
 
 import httpx
 from mcp import ClientSession
@@ -20,15 +18,9 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAuthToken
 
 BELO_MCP_URL = os.getenv("BELO_MCP_URL", "https://b2b.belo.app/mcp")
-PORT = int(os.getenv("BELO_OAUTH_CALLBACK_PORT", "3030"))
-# Belo only accepts loopback HTTP redirects or HTTPS hosts explicitly allowlisted
-# by Belo. Set BELO_OAUTH_REDIRECT_URI to the exact URI approved for this client.
-# For local execution (not Codespaces), loopback is the safe default.
-REDIRECT_URI = os.getenv(
-    "BELO_OAUTH_REDIRECT_URI",
-    f"http://127.0.0.1:{PORT}/callback",
-).strip()
-
+BELO_REGISTER_URL = os.getenv("BELO_REGISTER_URL", "https://bifrost.belo.app/oauth/register")
+PORT = int(os.getenv("BELO_OAUTH_CALLBACK_PORT", "33418"))
+REDIRECT_URI = os.getenv("BELO_OAUTH_REDIRECT_URI", f"http://localhost:{PORT}/callback").strip()
 STORE = Path(os.getenv("BELO_OAUTH_STORE", ".secrets/belo_oauth.json"))
 
 
@@ -75,8 +67,9 @@ async def wait_for_callback() -> tuple[str, str | None]:
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         try:
-            request = await asyncio.wait_for(reader.readline(), timeout=120)
-            target = request.decode("latin-1").split(" ")[1]
+            request = await asyncio.wait_for(reader.readline(), timeout=180)
+            parts = request.decode("latin-1").split(" ")
+            target = parts[1] if len(parts) > 1 else "/"
             while await reader.readline() not in (b"\r\n", b"\n", b""):
                 pass
             params = parse_qs(urlparse(target).query)
@@ -85,7 +78,7 @@ async def wait_for_callback() -> tuple[str, str | None]:
             result = (params["code"][0], params.get("state", [None])[0])
             if not future.done():
                 future.set_result(result)
-            body = b"Autenticacion de Belo completada. Puedes volver a Codespaces."
+            body = b"Belo OAuth callback received. Return to Codespaces."
             writer.write(
                 b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
                 + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
@@ -95,7 +88,7 @@ async def wait_for_callback() -> tuple[str, str | None]:
         except Exception as exc:
             if not future.done():
                 future.set_exception(exc)
-            body = b"No se pudo completar el callback OAuth."
+            body = b"OAuth callback failed."
             writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n" + body)
             await writer.drain()
         finally:
@@ -103,16 +96,24 @@ async def wait_for_callback() -> tuple[str, str | None]:
             await writer.wait_closed()
 
     server = await asyncio.start_server(handle, "0.0.0.0", PORT)
-    print(f"Callback OAuth escuchando en el puerto {PORT}.")
+    print(f"OAuth callback listening on port {PORT} ({REDIRECT_URI})")
     async with server:
         return await future
 
 
-async def open_authorization_url(url: str) -> None:
-    print("\nAbre esta URL para autorizar Kipu con tu cuenta Belo:\n")
-    print(url)
-    print("\nUsa el correo asociado a tu cuenta Belo. No compartas códigos ni tokens.\n")
-    webbrowser.open(url)
+async def register_client(client: httpx.AsyncClient, metadata: OAuthClientMetadata) -> OAuthClientInformationFull:
+    response = await client.post(
+        BELO_REGISTER_URL,
+        json=metadata.model_dump(mode="json", exclude_none=True),
+        headers={"content-type": "application/json"},
+    )
+    if response.is_error:
+        raise RuntimeError(f"Belo OAuth client registration failed: HTTP {response.status_code}: {response.text}")
+    data = response.json()
+    if not data.get("client_id"):
+        raise RuntimeError(f"Belo registration response did not include client_id: {data}")
+    print("OAuth client registered successfully with Belo Bifrost.")
+    return OAuthClientInformationFull.model_validate(data)
 
 
 async def main() -> None:
@@ -123,34 +124,46 @@ async def main() -> None:
         response_types=["code"],
         token_endpoint_auth_method="none",
     )
-    oauth = OAuthClientProvider(
-        server_url=BELO_MCP_URL,
-        client_metadata=metadata,
-        storage=JsonTokenStorage(STORE),
-        redirect_handler=open_authorization_url,
-        callback_handler=wait_for_callback,
-    )
 
-    timeout = httpx.Timeout(30.0, read=300.0)
-    async with httpx.AsyncClient(auth=oauth, timeout=timeout) as http_client:
-        async with streamable_http_client(BELO_MCP_URL, http_client=http_client) as (read, write, _):
-            async with ClientSession(read, write) as session:
-                await session.initialize()
-                result = await session.list_tools()
-                print(f"\nConexion OAuth completada. Herramientas autorizadas: {len(result.tools)}\n")
-                for tool in result.tools:
-                    print(f"- {tool.name}: {tool.description or '(sin descripcion)'}")
-                output = Path("data")
-                output.mkdir(exist_ok=True)
-                inventory = [
-                    {"name": t.name, "description": t.description, "inputSchema": t.inputSchema}
-                    for t in result.tools
-                ]
-                (output / "belo_mcp_tools.json").write_text(
-                    json.dumps(inventory, indent=2, ensure_ascii=False), encoding="utf-8"
-                )
-                print("\nInventario guardado en data/belo_mcp_tools.json")
-                print(f"Credenciales OAuth guardadas localmente en {STORE}; no las subas a Git.")
+    STORE.parent.mkdir(parents=True, exist_ok=True)
+    storage = JsonTokenStorage(STORE)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=300.0)) as http_client:
+        if storage.client_info is None:
+            storage.client_info = await register_client(http_client, metadata)
+            storage._save()
+        elif REDIRECT_URI not in [str(uri) for uri in storage.client_info.redirect_uris]:
+            raise RuntimeError(
+                "A saved OAuth client uses a different redirect URI. "
+                "Back up .secrets/belo_oauth.json and remove it before registering again."
+            )
+
+        oauth = OAuthClientProvider(
+            server_url=BELO_MCP_URL,
+            client_metadata=metadata,
+            storage=storage,
+            redirect_handler=lambda url: print(
+                "\nOpen this Belo authorization URL in your browser:\n\n" + url + "\n"
+            ),
+            callback_handler=wait_for_callback,
+        )
+        async with httpx.AsyncClient(auth=oauth, timeout=httpx.Timeout(30.0, read=300.0)) as oauth_client:
+            async with streamable_http_client(BELO_MCP_URL, http_client=oauth_client) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    result = await session.list_tools()
+                    inventory = [
+                        {"name": tool.name, "description": tool.description, "inputSchema": tool.inputSchema}
+                        for tool in result.tools
+                    ]
+                    Path("data").mkdir(exist_ok=True)
+                    Path("data/belo_mcp_tools.json").write_text(
+                        json.dumps(inventory, indent=2, ensure_ascii=False), encoding="utf-8"
+                    )
+                    print(f"\nConnected. Tools available: {len(inventory)}")
+                    for tool in inventory:
+                        print(f"- {tool['name']}: {tool['description'] or '(no description)'}")
+                    print("\nTool inventory saved to data/belo_mcp_tools.json")
+                    print("OAuth credentials remain local in .secrets/; do not commit them.")
 
 
 if __name__ == "__main__":
