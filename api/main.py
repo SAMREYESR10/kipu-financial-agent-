@@ -2,6 +2,7 @@
 """API principal del agente financiero Kipu."""
 
 import os
+import json
 from decimal import Decimal
 from typing import Any
 
@@ -13,6 +14,15 @@ from pydantic import BaseModel, Field
 from motor_financiero.calculo_desbalances import detectar_desbalances
 from motor_financiero.proyeccion import proyectar_flujos
 from motor_financiero.reglas import validar_operacion
+
+from motor_financiero.operaciones import (
+    registrar_operacion,
+    obtener_operacion,
+    listar_operaciones,
+    autorizar_operacion,
+    rechazar_operacion,
+    ejecutar_operacion_simulada,
+)
 
 
 app = FastAPI(
@@ -34,11 +44,25 @@ app.add_middleware(
 
 def responder(datos):
     """Preserva precisión decimal en las respuestas JSON."""
-    contenido = jsonable_encoder(
+    return jsonable_encoder(
         datos,
         custom_encoder={Decimal: lambda x: str(x)}
     )
-    return contenido
+
+
+def preparar_operacion(registro):
+    """Convierte los campos JSON almacenados en SQLite."""
+
+    if registro is None:
+        return None
+
+    registro = dict(registro)
+
+    for campo in ("datos", "resultado_ejecucion"):
+        if registro.get(campo):
+            registro[campo] = json.loads(registro[campo])
+
+    return registro
 
 
 class DesbalancesRequest(BaseModel):
@@ -62,6 +86,10 @@ class OperacionRequest(BaseModel):
     reglas: dict[str, Any] = Field(default_factory=dict)
     saldos_disponibles: dict[str, Decimal]
     gastos_mes_acumulados: dict[str, Decimal] = Field(default_factory=dict)
+
+
+class AutorizacionRequest(BaseModel):
+    usuario: str = Field(min_length=1, max_length=100)
 
 
 @app.get("/")
@@ -91,10 +119,7 @@ def consultar_desbalances(request: DesbalancesRequest):
         return responder(resultado)
 
     except ValueError as error:
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
-        ) from error
+        raise HTTPException(400, detail=str(error)) from error
 
 
 @app.post("/api/proyeccion")
@@ -110,10 +135,7 @@ def consultar_proyeccion(request: ProyeccionRequest):
         return responder(resultado)
 
     except ValueError as error:
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
-        ) from error
+        raise HTTPException(400, detail=str(error)) from error
 
 
 @app.post("/api/operaciones/validar")
@@ -128,7 +150,88 @@ def evaluar_operacion(request: OperacionRequest):
         return responder(resultado)
 
     except ValueError as error:
-        raise HTTPException(
-            status_code=400,
-            detail=str(error)
-        ) from error
+        raise HTTPException(400, detail=str(error)) from error
+
+
+@app.post("/api/operaciones")
+def crear_operacion(request: OperacionRequest):
+    """Valida y registra una operación pendiente de autorización."""
+
+    try:
+        resultado = validar_operacion(
+            operacion=request.operacion,
+            reglas=request.reglas,
+            saldos_disponibles=request.saldos_disponibles,
+            gastos_mes_acumulados=request.gastos_mes_acumulados
+        )
+
+        if not resultado["aprobada"]:
+            return responder({
+                "registrada": False,
+                "validacion": resultado
+            })
+
+        registro = registrar_operacion(resultado)
+
+        return responder({
+            "registrada": True,
+            "operacion": preparar_operacion(registro)
+        })
+
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+
+
+@app.get("/api/operaciones")
+def consultar_operaciones():
+    return responder([
+        preparar_operacion(item)
+        for item in listar_operaciones()
+    ])
+
+
+@app.get("/api/operaciones/{operacion_id}")
+def consultar_operacion(operacion_id: str):
+    registro = obtener_operacion(operacion_id)
+
+    if registro is None:
+        raise HTTPException(404, detail="Operación no encontrada.")
+
+    return responder(preparar_operacion(registro))
+
+
+@app.post("/api/operaciones/{operacion_id}/autorizar")
+def autorizar_operacion_api(
+    operacion_id: str,
+    request: AutorizacionRequest
+):
+    try:
+        registro = autorizar_operacion(
+            operacion_id,
+            request.usuario
+        )
+        return responder(preparar_operacion(registro))
+
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+
+
+@app.post("/api/operaciones/{operacion_id}/rechazar")
+def rechazar_operacion_api(operacion_id: str):
+    try:
+        registro = rechazar_operacion(operacion_id)
+        return responder(preparar_operacion(registro))
+
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+
+
+@app.post("/api/operaciones/{operacion_id}/ejecutar")
+def ejecutar_operacion_api(operacion_id: str):
+    try:
+        registro = ejecutar_operacion_simulada(operacion_id)
+        return responder(preparar_operacion(registro))
+
+    except ValueError as error:
+        raise HTTPException(400, detail=str(error)) from error
+
