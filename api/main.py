@@ -32,6 +32,8 @@ app = FastAPI(
     version="1.0.0"
 )
 
+app.include_router(transferencias_router)
+
 origins = os.getenv("KIPU_CORS_ORIGINS", "*").split(",")
 
 app.add_middleware(
