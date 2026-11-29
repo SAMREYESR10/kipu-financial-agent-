@@ -24,6 +24,7 @@ from motor_financiero.operaciones import (
     ejecutar_operacion_simulada,
 )
 
+from api.transferencias import router as transferencias_router
 
 app = FastAPI(
     title="Kipu Financial Agent API",
