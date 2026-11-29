@@ -137,13 +137,18 @@ async def main() -> None:
                 "Back up .secrets/belo_oauth.json and remove it before registering again."
             )
 
+        async def show_authorization_url(url: str) -> None:
+            print(
+                "\nOpen this Belo authorization URL in your browser:\n\n"
+                + url
+                + "\n"
+            )
+
         oauth = OAuthClientProvider(
             server_url=BELO_MCP_URL,
             client_metadata=metadata,
             storage=storage,
-            redirect_handler=lambda url: print(
-                "\nOpen this Belo authorization URL in your browser:\n\n" + url + "\n"
-            ),
+            redirect_handler=show_authorization_url,
             callback_handler=wait_for_callback,
         )
         async with httpx.AsyncClient(auth=oauth, timeout=httpx.Timeout(30.0, read=300.0)) as oauth_client:
