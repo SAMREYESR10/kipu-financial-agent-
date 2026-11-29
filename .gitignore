@@ -6,3 +6,9 @@ __pycache__/
 # Base de datos local
 data/
 *.db
+
+# OAuth credentials and local secrets
+.secrets/
+.env
+.env.*
+!.env.example
