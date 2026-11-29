@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 import webbrowser
 
-import httpx2
+import httpx
 from mcp import ClientSession
 from mcp.client.auth import OAuthClientProvider, TokenStorage
 from mcp.client.streamable_http import streamable_http_client
@@ -130,8 +130,8 @@ async def main() -> None:
         callback_handler=wait_for_callback,
     )
 
-    timeout = httpx2.Timeout(30.0, read=300.0)
-    async with httpx2.AsyncClient(auth=oauth, timeout=timeout) as http_client:
+    timeout = httpx.Timeout(30.0, read=300.0)
+    async with httpx.AsyncClient(auth=oauth, timeout=timeout) as http_client:
         async with streamable_http_client(BELO_MCP_URL, http_client=http_client) as (read, write, _):
             async with ClientSession(read, write) as session:
                 await session.initialize()
