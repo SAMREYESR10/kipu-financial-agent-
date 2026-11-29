@@ -21,12 +21,13 @@ from mcp.shared.auth import OAuthClientInformationFull, OAuthClientMetadata, OAu
 
 BELO_MCP_URL = os.getenv("BELO_MCP_URL", "https://b2b.belo.app/mcp")
 PORT = int(os.getenv("BELO_OAUTH_CALLBACK_PORT", "3030"))
-CODESPACE = os.getenv("CODESPACE_NAME")
-FORWARD_DOMAIN = os.getenv("GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN", "app.github.dev")
-if CODESPACE:
-    REDIRECT_URI = f"https://{CODESPACE}-{PORT}.{FORWARD_DOMAIN}/callback"
-else:
-    REDIRECT_URI = f"http://127.0.0.1:{PORT}/callback"
+# Belo only accepts loopback HTTP redirects or HTTPS hosts explicitly allowlisted
+# by Belo. Set BELO_OAUTH_REDIRECT_URI to the exact URI approved for this client.
+# For local execution (not Codespaces), loopback is the safe default.
+REDIRECT_URI = os.getenv(
+    "BELO_OAUTH_REDIRECT_URI",
+    f"http://127.0.0.1:{PORT}/callback",
+).strip()
 
 STORE = Path(os.getenv("BELO_OAUTH_STORE", ".secrets/belo_oauth.json"))
 
