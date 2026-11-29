@@ -25,6 +25,7 @@ from motor_financiero.operaciones import (
 )
 
 from api.transferencias import router as transferencias_router
+from api.belo_router import router as belo_router
 
 app = FastAPI(
     title="Kipu Financial Agent API",
@@ -33,6 +34,7 @@ app = FastAPI(
 )
 
 app.include_router(transferencias_router)
+app.include_router(belo_router)
 
 origins = os.getenv("KIPU_CORS_ORIGINS", "*").split(",")
 
