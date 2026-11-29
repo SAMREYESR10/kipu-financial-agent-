@@ -62,43 +62,82 @@ class JsonTokenStorage(TokenStorage):
 
 
 async def wait_for_callback() -> tuple[str, str | None]:
+    """Receive the browser callback through an authenticated Codespaces bridge."""
     loop = asyncio.get_running_loop()
     future = loop.create_future()
+    bridge_port = int(os.getenv("BELO_BRIDGE_PORT", "33419"))
+    bridge_token = os.getenv("BELO_BRIDGE_TOKEN") or __import__("secrets").token_urlsafe(32)
+    codespace = os.getenv("CODESPACE_NAME")
+    forwarding_domain = os.getenv("GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN")
+    bridge_url = os.getenv("BELO_BRIDGE_PUBLIC_URL")
+    if not bridge_url and codespace and forwarding_domain:
+        bridge_url = f"https://{codespace}-{bridge_port}.{forwarding_domain}/oauth/callback"
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        status = "400 Bad Request"
+        body = {"ok": False, "error": "invalid request"}
         try:
-            request = await asyncio.wait_for(reader.readline(), timeout=180)
-            parts = request.decode("latin-1").split(" ")
-            target = parts[1] if len(parts) > 1 else "/"
-            while await reader.readline() not in (b"\r\n", b"\n", b""):
-                pass
-            params = parse_qs(urlparse(target).query)
-            if "error" in params:
-                raise RuntimeError(params["error"][0])
-            result = (params["code"][0], params.get("state", [None])[0])
-            if not future.done():
-                future.set_result(result)
-            body = b"Belo OAuth callback received. Return to Codespaces."
-            writer.write(
-                b"HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n"
-                + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode()
-                + body
-            )
-            await writer.drain()
+            request_line = await asyncio.wait_for(reader.readline(), timeout=15)
+            method, path, _ = request_line.decode("latin-1").strip().split(" ", 2)
+            headers = {}
+            while True:
+                line = await asyncio.wait_for(reader.readline(), timeout=15)
+                if line in (b"\\r\\n", b"\\n", b""):
+                    break
+                key, _, value = line.decode("latin-1").partition(":")
+                headers[key.lower().strip()] = value.strip()
+            if method != "POST" or path.split("?", 1)[0] != "/oauth/callback":
+                status, body = "404 Not Found", {"ok": False, "error": "not found"}
+            elif not __import__("hmac").compare_digest(
+                headers.get("authorization", ""), f"Bearer {bridge_token}"
+            ):
+                status, body = "401 Unauthorized", {"ok": False, "error": "unauthorized"}
+            else:
+                length = int(headers.get("content-length", "0"))
+                if length < 2 or length > 8192:
+                    raise ValueError("invalid content length")
+                payload = json.loads((await reader.readexactly(length)).decode("utf-8"))
+                code = payload.get("code")
+                state = payload.get("state")
+                error = payload.get("error")
+                if error:
+                    if not future.done():
+                        future.set_exception(RuntimeError(f"Belo authorization failed: {error}"))
+                    status, body = "200 OK", {"ok": True}
+                elif isinstance(code, str) and isinstance(state, str) and code and state:
+                    if not future.done():
+                        future.set_result((code, state))
+                    status, body = "200 OK", {"ok": True}
+                else:
+                    raise ValueError("missing authorization code or state")
         except Exception as exc:
-            if not future.done():
-                future.set_exception(exc)
-            body = b"OAuth callback failed."
-            writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n" + body)
+            status, body = "400 Bad Request", {"ok": False, "error": str(exc)}
+        raw = json.dumps(body).encode("utf-8")
+        writer.write(
+            f"HTTP/1.1 {status}\\r\\nContent-Type: application/json\\r\\n"
+            f"Content-Length: {len(raw)}\\r\\nConnection: close\\r\\n\\r\\n".encode()
+            + raw
+        )
+        try:
             await writer.drain()
         finally:
             writer.close()
             await writer.wait_closed()
 
-    server = await asyncio.start_server(handle, "0.0.0.0", PORT)
-    print(f"OAuth callback listening on port {PORT} ({REDIRECT_URI})")
-    async with server:
-        return await future
+    server = await asyncio.start_server(handle, "0.0.0.0", bridge_port)
+    print(f"\\nOAuth bridge receiver listening on Codespaces port {bridge_port}.")
+    if bridge_url:
+        print(f"Bridge endpoint: {bridge_url}")
+    else:
+        print("Set CODESPACE_NAME/GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN or BELO_BRIDGE_PUBLIC_URL.")
+    print(f"ONE-TIME BRIDGE TOKEN (keep private): {bridge_token}")
+    print("Set Codespaces port 33419 visibility to Public temporarily, then start the local bridge.")
+    try:
+        async with server:
+            return await future
+    finally:
+        server.close()
+        await server.wait_closed()
 
 
 async def register_client(client: httpx.AsyncClient, metadata: OAuthClientMetadata) -> OAuthClientInformationFull:
