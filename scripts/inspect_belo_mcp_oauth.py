@@ -73,7 +73,7 @@ class JsonTokenStorage(TokenStorage):
         self._save()
 
 
-async def wait_for_callback() -> AuthorizationCodeResult:
+async def wait_for_callback() -> tuple[str, str | None]:
     loop = asyncio.get_running_loop()
     future = loop.create_future()
 
@@ -86,11 +86,7 @@ async def wait_for_callback() -> AuthorizationCodeResult:
             params = parse_qs(urlparse(target).query)
             if "error" in params:
                 raise RuntimeError(params["error"][0])
-            result = AuthorizationCodeResult(
-                code=params["code"][0],
-                state=params["state"][0],
-                iss=params.get("iss", [None])[0],
-            )
+            result = (params["code"][0], params.get("state", [None])[0])
             if not future.done():
                 future.set_result(result)
             body = b"Autenticacion de Belo completada. Puedes volver a Codespaces."
