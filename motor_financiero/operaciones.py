@@ -105,6 +105,7 @@ def listar_operaciones():
     return [dict(fila) for fila in filas]
 
 
+
 def autorizar_operacion(operacion_id, usuario):
     """Registra la autorización explícita del usuario."""
 
@@ -112,26 +113,42 @@ def autorizar_operacion(operacion_id, usuario):
         raise ValueError("Debe identificarse al usuario autorizante.")
 
     with obtener_conexion() as conexion:
-        cursor = conexion.execute(
+        conexion.execute("BEGIN IMMEDIATE")
+
+        fila = conexion.execute(
+            "SELECT * FROM operaciones WHERE id = ?",
+            (operacion_id,)
+        ).fetchone()
+
+        if fila is None:
+            raise ValueError("Operación no encontrada.")
+
+        if fila["estado"] != "pendiente_autorizacion":
+            raise ValueError(
+                "La operación no existe o ya no está pendiente de autorización."
+            )
+
+        datos = json.loads(fila["datos"])
+        datos["autorizada_por_usuario"] = True
+        datos["estado"] = "autorizada"
+
+        conexion.execute(
             """
             UPDATE operaciones
-            SET estado = 'autorizada',
+            SET datos = ?,
+                estado = 'autorizada',
                 autorizada_por = ?,
                 fecha_autorizacion = ?
             WHERE id = ?
               AND estado = 'pendiente_autorizacion'
             """,
             (
+                json.dumps(datos),
                 usuario.strip(),
                 datetime.now(timezone.utc).isoformat(),
                 operacion_id
             )
         )
-
-        if cursor.rowcount == 0:
-            raise ValueError(
-                "La operación no existe o ya no está pendiente de autorización."
-            )
 
     return obtener_operacion(operacion_id)
 
@@ -158,6 +175,7 @@ def rechazar_operacion(operacion_id):
     return obtener_operacion(operacion_id)
 
 
+
 def ejecutar_operacion_simulada(operacion_id):
     """Simula la ejecución de una operación previamente autorizada.
 
@@ -182,6 +200,10 @@ def ejecutar_operacion_simulada(operacion_id):
                 "Solo se pueden ejecutar operaciones autorizadas."
             )
 
+        datos = json.loads(fila["datos"])
+        datos["ejecutada"] = True
+        datos["estado"] = "ejecutada_simulada"
+
         resultado = {
             "modo": "simulacion",
             "mensaje": "Ejecución simulada correctamente.",
@@ -192,13 +214,15 @@ def ejecutar_operacion_simulada(operacion_id):
         conexion.execute(
             """
             UPDATE operaciones
-            SET estado = 'ejecutada_simulada',
+            SET datos = ?,
+                estado = 'ejecutada_simulada',
                 fecha_ejecucion = ?,
                 resultado_ejecucion = ?
             WHERE id = ?
               AND estado = 'autorizada'
             """,
             (
+                json.dumps(datos),
                 fecha,
                 json.dumps(resultado),
                 operacion_id
@@ -206,6 +230,7 @@ def ejecutar_operacion_simulada(operacion_id):
         )
 
     return obtener_operacion(operacion_id)
+
 
 
 inicializar_base_datos()
